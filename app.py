@@ -171,15 +171,15 @@ class App(tk.Tk):
         self.minutes_entry.pack(side="left", padx=6)
         ttk.Label(row, text="minutes").pack(side="left")
 
-        # Số đội quân march liên tiếp mỗi vòng — game cho phép rally bằng 3 hoặc
-        # 4 team tuỳ cấu hình liên minh, khác nhau tuỳ người chơi/thời điểm.
+        # Số đội quân march liên tiếp mỗi vòng — game cho phép rally bằng 1-4
+        # team tuỳ cấu hình liên minh, khác nhau tuỳ người chơi/thời điểm.
         teams_row = ttk.Frame(root)
         teams_row.pack(pady=(6, 0))
         ttk.Label(teams_row, text="Teams").pack(side="left")
         self.teams_var = tk.IntVar(value=3)
         self.teams_radios = [
-            ttk.Radiobutton(teams_row, text="3 team", variable=self.teams_var, value=3),
-            ttk.Radiobutton(teams_row, text="4 team", variable=self.teams_var, value=4),
+            ttk.Radiobutton(teams_row, text=str(n), variable=self.teams_var, value=n)
+            for n in (1, 2, 3, 4)
         ]
         for radio in self.teams_radios:
             radio.pack(side="left", padx=6)
