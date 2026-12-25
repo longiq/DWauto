@@ -12,6 +12,7 @@ from dwauto.actions import Mouse
 from dwauto.config import Config
 from dwauto.rally import STEPS, RallyRunner
 from dwauto.screen import Match
+from dwauto.teams import Teams
 
 # Toạ độ nút lấy từ bản ghi thật (recordings_mac), theo pixel ảnh chụp.
 BUTTONS = {
@@ -90,7 +91,8 @@ def make_cfg(**over) -> Config:
         threshold=0.85,
         templates={n: Path(f"templates/{n}.png") for n in BUTTONS},
         marches_per_round=3,
-        wait_minutes=0.0,
+        poll_seconds=0.01,
+        retry_seconds=0.01,
         step_timeout=0.3,
         poll_interval=0.01,
         retries=2,
@@ -136,14 +138,6 @@ def test_thu_tu_buoc_dung_spec():
     ]
 
 
-def test_ba_luot_moi_vong():
-    game = FakeGame()
-    r = runner(game)
-    assert r.run_round() == 3
-    assert len(game.clicks) == 15
-    assert r.marches_done == 3
-
-
 # ---------- click bị nuốt / hỏng ----------
 
 
@@ -183,22 +177,6 @@ def test_recover_cho_ve_world_map():
     assert r.recover() is True
 
 
-def test_bo_vong_khi_hong_lien_tiep():
-    """Game kẹt (nút không ăn) → không được spam click hết cả vòng."""
-    game = FakeGame(dead_button="search_button")
-    r = runner(game, make_cfg(marches_per_round=3, retries=2))
-    assert r.run_round() == 0
-    assert r.marches_failed == 2  # bỏ vòng sau 2 lượt hỏng liên tiếp, không thử lượt 3
-    assert len(game.clicks) == 6  # 2 lượt x 3 lần click, chứ không phải 9
-
-
-def test_hong_mot_luot_roi_ok_thi_van_chay_tiep():
-    game = FakeGame(eat_clicks=1)
-    r = runner(game, make_cfg(marches_per_round=3, retries=0))
-    assert r.run_round() == 2  # lượt 1 hỏng vì click bị nuốt (không có retry), 2 lượt sau ok
-    assert (r.marches_done, r.marches_failed) == (2, 1)
-
-
 # ---------- dừng giữa chừng ----------
 
 
@@ -228,16 +206,94 @@ def test_sleep_binh_thuong_thi_cho_du():
     assert time.monotonic() - t0 >= 0.19
 
 
-def test_run_forever_dung_khi_bi_yeu_cau_dung():
-    game = FakeGame()
-    n = {"i": 0}
+# ---------- theo dõi đội rảnh ----------
 
-    def stop():
-        n["i"] += 1
-        return n["i"] > 40  # dừng sau một số lần kiểm tra
 
-    r = runner(game, make_cfg(wait_minutes=0.0), should_stop=stop)
-    r.run_forever()  # phải kết thúc, không treo
+def watch(readings, teams=3, polls=12):
+    """Chạy run_forever với dãy trạng thái đội cho sẵn; trả số lượt march."""
+    r = runner(FakeGame(), make_cfg(marches_per_round=teams))
+    seq = list(readings)
+    calls = {"reads": 0, "marches": 0}
+
+    def read():
+        calls["reads"] += 1
+        return seq.pop(0) if len(seq) > 1 else seq[0]
+
+    def march():
+        calls["marches"] += 1
+        return True
+
+    r.read_teams = read
+    r.march_once = march
+    r.should_stop = lambda: calls["reads"] >= polls
+    r.cfg.__dict__["poll_seconds"] = 0.01
+    r.run_forever()
+    return calls["marches"]
+
+
+def test_panel_march_con_mo_thi_dong_du_van_thay_kinh_lup():
+    class PanelGame(FakeGame):
+        uses_device_coords = True
+        open = True
+
+        def capture(self):
+            return None
+
+        def find(self, template, threshold=0.85, region=None, screen=None):
+            name = Path(str(template)).stem
+            if name == "search_button" or (name == "march_button" and self.open):
+                return Match(x=1, y=1, score=1.0, left=0, top=0, width=1, height=1)
+            return None
+
+        def click(self, mx, my, label=""):
+            self.clicks.append((mx, my))
+            self.open = False
+
+    game = PanelGame()
+    assert runner(game)._dismiss_popup() is True
+    assert game.clicks == [(1000, 720)]
+
+
+def test_popup_da_dong_thi_khong_tap_tiep_vao_ban_do():
+    class LaggyGame(FakeGame):
+        uses_device_coords = True
+
+        def capture(self):
+            return None
+
+        def find(self, template, threshold=0.85, region=None, screen=None):
+            return None  # popup đã đóng, kính lúp chưa kịp nhận ra
+
+        def click(self, mx, my, label=""):
+            self.clicks.append((mx, my))
+
+    game = LaggyGame()
+    runner(game)._dismiss_popup()
+    assert len(game.clicks) == 1
+
+
+def test_du_doi_dang_di_thi_khong_march():
+    assert watch([Teams(3, 3)], polls=4) == 0
+
+
+def test_co_doi_ve_thi_march_ngay_dung_mot_lan():
+    assert watch([Teams(2, 3), Teams(2, 3), Teams(3, 3)]) == 1
+
+
+def test_khong_dung_qua_so_doi_da_chon():
+    assert watch([Teams(2, 4)], teams=2, polls=4) == 0
+
+
+def test_khong_con_o_mo_khoa_thi_khong_march():
+    assert watch([Teams(3, 3)], teams=4, polls=4) == 0
+
+
+def test_mot_khung_hinh_nhieu_thi_khong_march():
+    assert watch([Teams(2, 3), Teams(3, 3)], polls=4) == 0
+
+
+def test_khong_o_world_map_thi_khong_march():
+    assert watch([None], polls=4) == 0
 
 
 # ---------- Mouse ----------

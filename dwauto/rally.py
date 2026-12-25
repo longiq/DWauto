@@ -17,6 +17,8 @@ import logging
 import time
 from typing import Callable, NamedTuple
 
+from dwauto.teams import Teams, read_teams
+
 log = logging.getLogger(__name__)
 
 
@@ -42,9 +44,16 @@ STEPS = (
     Step("march", "march_button", None),
 )
 
-# Hỏng liên tiếp bấy nhiêu lượt thì bỏ vòng, chờ tới vòng sau. Không có chặn này thì
-# game kẹt ở world map (hết lượt march, hết quân...) sẽ bị click liên tục vô ích.
-MAX_CONSECUTIVE_FAILURES = 2
+# March hỏng liên tiếp (hết energy, hết item...) thì giãn dần thời gian thử lại tới mức này.
+MAX_BACKOFF = 300.0
+# Ở world map mà cột đội bị che lâu hơn mức này thì vuốt nhẹ bản đồ để gỡ.
+STUCK_SECONDS = 20.0
+
+# Nút chỉ có trên popup/panel — còn thấy thì mới được tap ra ngoài.
+POPUP_TEMPLATES = (
+    "march_button", "march_button_disabled", "get_energy_button",
+    "rally_tab_button", "search_confirm", "rally_button",
+)
 
 
 class RallyRunner:
@@ -61,12 +70,9 @@ class RallyRunner:
         self.cfg = cfg
         self.should_stop = should_stop or (lambda: False)
         self.focus = focus or (lambda: True)
-        # Mốc thời gian (time.monotonic) sẽ hết chờ giữa 2 vòng rally — None khi
-        # không đang chờ (đang march hoặc chưa bắt đầu). App GUI đọc giá trị này
-        # mỗi giây để hiện đếm ngược thay vì 1 dòng "Waiting N minutes" đứng yên.
-        self.wait_until: float | None = None
         self.marches_done = 0
         self.marches_failed = 0
+        self.rally_full = False  # lượt vừa rồi bỏ qua vì rally đầy quân
 
     # ---------- tiện ích ----------
 
@@ -107,8 +113,8 @@ class RallyRunner:
     def _reached(self, step: Step) -> bool:
         if step.expect is None:
             return self._wait_gone(step.template)
-        if self._wait(step.expect) is not None:
-            return True
+        if step.expect != "march_button":
+            return self._wait(step.expect) is not None
         # Bước "rally" chờ march_button hiện ra sau khi bấm Rally — nhưng đôi khi
         # panel March mở ra ở MỘT BIẾN THỂ KHÁC, cùng vị trí/kích thước nhưng khác
         # template: rally đã đầy quân (March hiện xám, khoá) hoặc hết energy (nút
@@ -118,11 +124,16 @@ class RallyRunner:
         # tới bước "march" để nhận biết và xử lý đúng biến thể.
         # Bug thật đã gặp 22/08/2026: chỉ xử lý march_button_disabled, quên
         # get_energy_button — hết energy vẫn kẹt y hệt trước khi có fix này.
-        if step.expect == "march_button":
-            for variant in ("march_button_disabled", "get_energy_button"):
-                if self._has_template(variant) and self._find(variant) is not None:
-                    return True
-        return False
+        # Dò cả ba cùng lúc để không phải chờ hết step_timeout mới thấy biến thể.
+        names = [n for n in ("march_button", "march_button_disabled", "get_energy_button")
+                 if self._has_template(n)]
+        deadline = time.monotonic() + self.cfg.step_timeout
+        while True:
+            if any(self._find(n) is not None for n in names):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(self.cfg.poll_interval)
 
     def sleep(self, seconds: float) -> bool:
         """Nghỉ nhưng vẫn phản hồi lệnh dừng. Trả False nếu bị yêu cầu dừng."""
@@ -206,7 +217,28 @@ class RallyRunner:
     # (world map chỉ lộ phía TRÊN panel) → điểm giữa HUD trên và panel. Verify
     # tay 22/08/2026: dùng 1 điểm cho cả 2 dạng thất bại — tap đúng vào khoảng
     # trống BÊN TRONG panel Search, không có tác dụng dismiss gì cả.
-    _DISMISS_TAPS = ((840, 620), (840, 800))
+    # (1000, 720): mép phải, phía trên 4 avatar — nằm ngoài cả panel March bản cao
+    # (có Rally Restriction Settings, 25/12/2026) vốn đã che hai điểm cũ.
+    _DISMISS_TAPS = ((1000, 720), (840, 620), (840, 800))
+
+    def _sees(self, name: str, frame) -> bool:
+        return self._has_template(name) and self.screen.find(
+            self._tpl(name), threshold=self.cfg.threshold_for(name), screen=frame,
+        ) is not None
+
+    def _popup_open(self, frame=None) -> bool:
+        if frame is None:
+            frame = self.screen.capture()
+        return any(self._sees(n, frame) for n in POPUP_TEMPLATES)
+
+    def _on_world_map(self, frame=None) -> bool:
+        """Thấy kính lúp chưa đủ: panel March là card hẹp, kính lúp vẫn lộ bên cạnh."""
+        if frame is None:
+            frame = self.screen.capture()
+        return self._sees("search_button", frame) and not any(
+            self._sees(n, frame)
+            for n in ("march_button", "march_button_disabled", "get_energy_button")
+        )
 
     def _dismiss_popup(self, times: int = 3) -> bool:
         """Tap ra ngoài popup để đóng nó — panel March không có nút X, và
@@ -226,12 +258,16 @@ class RallyRunner:
         if not getattr(self.mouse, "uses_device_coords", False):
             return False
         for i in range(times):
-            if self._find("search_button") is not None:
+            if self._on_world_map():
                 return True
+            # Popup đã đóng mà còn tap tiếp thì trúng bản đồ trống, bật vòng menu
+            # Teleport/March che mất cột đội (bug thật 25/12/2026).
+            if i and not self._popup_open():
+                break
             x, y = self._DISMISS_TAPS[i % len(self._DISMISS_TAPS)]
             self.mouse.click(x, y, label="march/dismiss_popup")
             time.sleep(self.cfg.poll_interval)
-        return self._find("search_button") is not None
+        return self._on_world_map()
 
     def _skip_if_march_locked(self) -> bool:
         """Rally đã đầy quân (tổng troop CỦA RALLY vượt giới hạn — không phải của
@@ -260,6 +296,7 @@ class RallyRunner:
     # ---------- một lượt march ----------
 
     def march_once(self) -> bool:
+        self.rally_full = False
         if not self.focus():
             log.debug("Could not raise the emulator window - the first click may be swallowed")
         for step in STEPS:
@@ -268,6 +305,7 @@ class RallyRunner:
             if step.name == "march":
                 self._refill_energy_if_needed()
                 if self._skip_if_march_locked():
+                    self.rally_full = True
                     self.marches_failed += 1
                     return False
             if not self.do_step(step):
@@ -293,41 +331,73 @@ class RallyRunner:
         log.error("Cannot find the world map - check the game and emulator window")
         return False
 
-    # ---------- một vòng ----------
+    # ---------- theo dõi đội rảnh ----------
 
-    def run_round(self) -> int:
-        """Chạy `marches_per_round` lượt liên tiếp. Trả số lượt thành công."""
-        ok = 0
-        consecutive_fail = 0
-        for i in range(self.cfg.marches_per_round):
-            if self.should_stop():
-                break
-            log.info("--- March %d/%d ---", i + 1, self.cfg.marches_per_round)
-            if self.march_once():
-                ok += 1
-                consecutive_fail = 0
-                continue
+    def read_teams(self) -> Teams | None:
+        """None khi không ở world map hoặc không đọc được cột đội."""
+        frame = self.screen.capture()
+        if not self._on_world_map(frame):
+            return None
+        return read_teams(frame, self._tpl("slot_lock"))
 
-            consecutive_fail += 1
-            if consecutive_fail >= MAX_CONSECUTIVE_FAILURES:
-                log.error("%d marches failed in a row - skipping to the next cycle", consecutive_fail)
-                break
-            if not self.recover():
-                break
-        return ok
+    def _can_send(self, teams: Teams | None) -> bool:
+        return teams is not None and teams.free > 0 and teams.busy < self.cfg.marches_per_round
+
+    def _unstick(self) -> None:
+        if not getattr(self.mouse, "uses_device_coords", False):
+            return
+        frame = self.screen.capture()
+        if self._sees("search_button", frame) and not self._popup_open(frame):
+            self.mouse.swipe(700, 750, 620, 750, label="watch/unstick")
 
     def run_forever(self) -> None:
-        """Vòng lặp chính: N lượt march → chờ → lặp lại."""
+        """Hễ số đội đang đi ít hơn `marches_per_round` và còn ô rảnh là rally ngay."""
+        backoff = self.cfg.retry_seconds
+        last_status = None
+        unreadable_since = None
         while not self.should_stop():
-            ok = self.run_round()
-            if self.should_stop():
-                break
-            log.info(
-                "Cycle done: %d/%d marches. Waiting %g minutes.",
-                ok, self.cfg.marches_per_round, self.cfg.wait_minutes,
-            )
-            self.wait_until = time.monotonic() + self.cfg.wait_seconds
-            stopped_early = not self.sleep(self.cfg.wait_seconds)
-            self.wait_until = None
-            if stopped_early:
+            teams = self.read_teams()
+            if teams is not None:
+                unreadable_since = None
+            elif unreadable_since is None:
+                unreadable_since = time.monotonic()
+            elif time.monotonic() - unreadable_since >= STUCK_SECONDS:
+                self._unstick()
+                unreadable_since = None
+            if teams is None:
+                status = "Waiting for the world map..."
+            else:
+                status = f"Teams out: {teams.busy}/{self.cfg.marches_per_round}"
+            if status != last_status:
+                log.info(status)
+                last_status = status
+
+            pause = self.cfg.poll_seconds
+            # Đọc 2 lần liên tiếp đều thấy rảnh mới đi — tránh khung hình chuyển cảnh.
+            if self._can_send(teams) and self.sleep(1.0):
+                teams = self.read_teams()
+                if self._can_send(teams):
+                    ok = self.march_once()
+                    last_status = None
+                    if self.should_stop():
+                        break
+                    if ok:
+                        if not self.sleep(self.cfg.poll_seconds):
+                            break
+                        after = self.read_teams()
+                        ok = after is None or after.busy > teams.busy
+                        if not ok:
+                            log.warning("March sent but no team shows as busy")
+                    else:
+                        self._dismiss_popup()
+                    if ok:
+                        backoff = self.cfg.retry_seconds
+                        pause = 0.0
+                    elif self.rally_full:
+                        pause = 3 * self.cfg.poll_seconds  # không phải lỗi, tìm rally khác sớm
+                    else:
+                        log.info("Retrying in %g seconds", backoff)
+                        pause = backoff
+                        backoff = min(backoff * 2, max(MAX_BACKOFF, self.cfg.retry_seconds))
+            if not self.sleep(pause):
                 break

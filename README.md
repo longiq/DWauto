@@ -167,9 +167,9 @@ world map ──search_button──▶ panel Rally ──search_confirm──▶
           ──rally_button──▶ panel March ──march_button──▶ world map
 ```
 
-Chạy `rally.marches_per_round` lượt liên tiếp (mặc định 3, cho 3 đội quân) rồi chờ
-`rally.wait_minutes` phút và lặp lại. **`wait_minutes` mặc định là 5 — chỉnh trong
-`config.yaml` cho khớp thời gian rally của bạn.**
+Cứ `rally.poll_seconds` giây, tool đọc cột ô đội bên phải world map. Số đội đang đi ít
+hơn `rally.marches_per_round` và còn ô rảnh thì rally ngay, không hẹn giờ. March hỏng thì
+chờ `rally.retry_seconds`, giãn dần tới 5 phút.
 
 Sau mỗi click, tool **kiểm chứng** màn hình kế tiếp đã hiện chưa; chưa thì click lại
 (tối đa `timing.retries` lần). Nhờ vậy chịu được click bị macOS nuốt khi BlueStacks

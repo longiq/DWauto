@@ -112,6 +112,25 @@ class AdbMouse:
             y + self.rng.randint(-self.offset_px, self.offset_px),
         )
 
+    def swipe(self, x0: int, y0: int, x1: int, y1: int, label: str = "") -> None:
+        """Vuốt (toạ độ Android thật) — kéo bản đồ mà không chọn trúng đối tượng nào."""
+        tag = f" [{label}]" if label else ""
+        if self.dry_run:
+            log.info("DRY-RUN: would swipe (%d, %d) -> (%d, %d)%s", x0, y0, x1, y1, tag)
+            return
+
+        log.info("swipe (%d, %d) -> (%d, %d)%s", x0, y0, x1, y1, tag)
+        import subprocess
+
+        subprocess.run(
+            [self.adb_binary, "-s", self.target, "shell", "input", "swipe",
+             str(x0), str(y0), str(x1), str(y1), "250"],
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        self.sleep(self.rng.uniform(*self.delay))
+
     def click(self, x: int, y: int, label: str = "") -> tuple[int, int]:
         """Tap tại (x, y) — TOẠ ĐỘ ANDROID THẬT, không phải toạ độ chuột."""
         cx, cy = self.jitter(x, y)

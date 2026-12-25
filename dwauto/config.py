@@ -13,6 +13,7 @@ import yaml
 
 REQUIRED_TEMPLATES = (
     "search_button", "rally_tab_button", "search_confirm", "rally_button", "march_button",
+    "slot_lock",
 )
 
 
@@ -26,7 +27,8 @@ class Config:
     threshold: float
     templates: dict[str, Path]
     marches_per_round: int
-    wait_minutes: float
+    poll_seconds: float
+    retry_seconds: float
     step_timeout: float
     poll_interval: float
     retries: int
@@ -46,10 +48,6 @@ class Config:
     def threshold_for(self, template: str) -> float:
         """Ngưỡng riêng của một nút, không khai thì dùng ngưỡng chung."""
         return self.thresholds.get(template, self.threshold)
-
-    @property
-    def wait_seconds(self) -> float:
-        return self.wait_minutes * 60.0
 
 
 def _get(d: dict, key: str, where: str):
@@ -148,10 +146,6 @@ def load_config(path: str | Path = "config.yaml", check_templates: bool = True) 
     if offset < 0:
         raise ConfigError(f"'click.offset_px' không được âm, đang là {offset}")
 
-    wait_minutes = float(_get(rally, "wait_minutes", "rally"))
-    if wait_minutes < 0:
-        raise ConfigError(f"'rally.wait_minutes' không được âm, đang là {wait_minutes}")
-
     click_backend = str(click.get("backend", "mouse"))
     if click_backend not in ("mouse", "adb"):
         raise ConfigError(f"'click.backend' phải là 'mouse' hoặc 'adb', đang là {click_backend!r}")
@@ -162,7 +156,8 @@ def load_config(path: str | Path = "config.yaml", check_templates: bool = True) 
         templates=templates,
         marches_per_round=int(_positive(_get(rally, "marches_per_round", "rally"),
                                         "rally.marches_per_round", int)),
-        wait_minutes=wait_minutes,
+        poll_seconds=_positive(rally.get("poll_seconds", 3), "rally.poll_seconds"),
+        retry_seconds=_positive(rally.get("retry_seconds", 30), "rally.retry_seconds"),
         step_timeout=_positive(_get(timing, "step_timeout", "timing"), "timing.step_timeout"),
         poll_interval=_positive(_get(timing, "poll_interval", "timing"), "timing.poll_interval"),
         retries=retries,

@@ -261,8 +261,8 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     logging.info(
-        "%d marches per cycle, %g minute wait between cycles, match threshold %.2f",
-        cfg.marches_per_round, cfg.wait_minutes, cfg.threshold,
+        "Keeping %d teams on rally, checking every %gs, match threshold %.2f",
+        cfg.marches_per_round, cfg.poll_seconds, cfg.threshold,
     )
 
     if args.dry_run:

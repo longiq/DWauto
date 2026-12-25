@@ -19,9 +19,9 @@ BASE = {
         "rally_tab_button": "e.png",
         "search_confirm": "b.png",
         "rally_button": "c.png",
-        "march_button": "d.png",
+        "slot_lock": "l.png", "march_button": "d.png",
     },
-    "rally": {"marches_per_round": 3, "wait_minutes": 5},
+    "rally": {"marches_per_round": 3, "poll_seconds": 3},
     "timing": {"step_timeout": 8.0, "poll_interval": 0.4, "retries": 2, "click_delay": [0.3, 0.9]},
     "click": {"offset_px": 4, "move_duration": [0.08, 0.2]},
 }
@@ -49,7 +49,7 @@ def test_config_that_cua_repo_hop_le():
     cfg = load_config(REPO / "config.yaml")
     assert cfg.region == {"left": 149, "top": 84, "width": 506, "height": 932}
     assert cfg.marches_per_round == 3
-    assert cfg.wait_seconds == cfg.wait_minutes * 60
+    assert (cfg.poll_seconds, cfg.retry_seconds) == (3, 30)
     assert set(cfg.templates) >= {"search_button", "search_confirm", "rally_button", "march_button"}
     for p in cfg.templates.values():
         assert p.is_file()
@@ -108,8 +108,8 @@ def test_region_sai(tmp_path, region):
 def test_so_am_bi_chan(tmp_path):
     with pytest.raises(ConfigError, match="retries"):
         load_config(write(tmp_path, deep(timing={"retries": -1})), check_templates=False)
-    with pytest.raises(ConfigError, match="wait_minutes"):
-        load_config(write(tmp_path, deep(rally={"wait_minutes": -1})), check_templates=False)
+    with pytest.raises(ConfigError, match="poll_seconds"):
+        load_config(write(tmp_path, deep(rally={"poll_seconds": 0})), check_templates=False)
     with pytest.raises(ConfigError, match="marches_per_round"):
         load_config(write(tmp_path, deep(rally={"marches_per_round": 0})), check_templates=False)
 
@@ -117,8 +117,3 @@ def test_so_am_bi_chan(tmp_path):
 def test_khoang_delay_sai(tmp_path):
     with pytest.raises(ConfigError, match="click_delay"):
         load_config(write(tmp_path, deep(timing={"click_delay": [0.9, 0.3]})), check_templates=False)
-
-
-def test_wait_minutes_0_van_hop_le(tmp_path):
-    cfg = load_config(write(tmp_path, deep(rally={"wait_minutes": 0})), check_templates=False)
-    assert cfg.wait_seconds == 0

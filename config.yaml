@@ -53,10 +53,13 @@ templates:
   # Rally đã đầy quân (troop tổng của rally vượt giới hạn): March cùng vị trí
   # nhưng hiện màu xám, khoá hẳn — không có gì bù, chỉ bấm Back thoát rally này.
   march_button_disabled: templates/march_button_disabled.png
+  # Ổ khoá trên ô đội chưa mở, ở cột bên phải world map.
+  slot_lock: templates/slot_lock.png
 
 rally:
-  marches_per_round: 3     # 3 lượt liên tiếp cho 3 đội quân
-  wait_minutes: 5          # chờ bao lâu trước khi bắt đầu vòng kế — CHỈNH THEO THỜI GIAN RALLY CỦA BẠN
+  marches_per_round: 3     # số đội giữ cho đi rally cùng lúc
+  poll_seconds: 3          # bao lâu nhìn cột đội một lần
+  retry_seconds: 30        # march hỏng thì chờ bấy lâu (giãn dần tới 5 phút)
 
 timing:
   step_timeout: 15.0       # chờ tối đa (giây) để tới màn hình kế sau một click.

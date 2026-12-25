@@ -33,6 +33,7 @@ HIDDEN = [
     "dwauto.license",
     "dwauto.rally",
     "dwauto.screen",
+    "dwauto.teams",
     "dwauto.window",
 ]
 

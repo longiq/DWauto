@@ -11,7 +11,6 @@ import logging
 import queue
 import sys
 import threading
-import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
@@ -69,14 +68,12 @@ class QueueLogHandler(logging.Handler):
 class RallyWorker(threading.Thread):
     """Runs the rally loop off the UI thread so the window stays responsive."""
 
-    def __init__(self, minutes: float, teams: int, on_finish):
+    def __init__(self, teams: int, on_finish):
         super().__init__(daemon=True)
-        self.minutes = minutes
         self.teams = teams
         self.on_finish = on_finish
         self.stop_event = threading.Event()
         self.error: str | None = None
-        self.runner = None  # gán sau khi tạo — App đọc runner.wait_until để đếm ngược
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -91,7 +88,7 @@ class RallyWorker(threading.Thread):
             from main import make_screen
 
             cfg = load_config(resource_dir() / "config.yaml")
-            cfg = dataclasses.replace(cfg, wait_minutes=self.minutes, marches_per_round=self.teams)
+            cfg = dataclasses.replace(cfg, marches_per_round=self.teams)
 
             screen = make_screen(cfg)
             if cfg.click_backend == "adb":
@@ -122,10 +119,8 @@ class RallyWorker(threading.Thread):
                 should_stop=self.stop_event.is_set,
                 focus=focus,
             )
-            self.runner = runner
             log.info(
-                "Started — %d marches per cycle, %g minute wait between cycles.",
-                cfg.marches_per_round, self.minutes,
+                "Started — keeping %d teams on rally.", cfg.marches_per_round,
             )
             runner.run_forever()
             log.info(
@@ -155,7 +150,6 @@ class App(tk.Tk):
         self._install_logging()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(150, self._drain_log)
-        self.after(1000, self._tick_countdown)
 
     # ---------- layout ----------
 
@@ -163,18 +157,10 @@ class App(tk.Tk):
         root = ttk.Frame(self, padding=10)
         root.pack(fill="both", expand=True)
 
-        row = ttk.Frame(root)
-        row.pack()
-        ttk.Label(row, text="Cycle").pack(side="left")
-        self.minutes_var = tk.StringVar(value="3")
-        self.minutes_entry = ttk.Entry(row, width=4, textvariable=self.minutes_var, justify="right")
-        self.minutes_entry.pack(side="left", padx=6)
-        ttk.Label(row, text="minutes").pack(side="left")
-
-        # Số đội quân march liên tiếp mỗi vòng — game cho phép rally bằng 1-4
+        # Số đội giữ cho đi rally cùng lúc — game cho phép rally bằng 1-4
         # team tuỳ cấu hình liên minh, khác nhau tuỳ người chơi/thời điểm.
         teams_row = ttk.Frame(root)
-        teams_row.pack(pady=(6, 0))
+        teams_row.pack()
         ttk.Label(teams_row, text="Teams").pack(side="left")
         self.teams_var = tk.IntVar(value=3)
         self.teams_radios = [
@@ -213,30 +199,11 @@ class App(tk.Tk):
 
     # ---------- actions ----------
 
-    def _read_minutes(self) -> float | None:
-        raw = self.minutes_var.get().strip().replace(",", ".")
-        try:
-            value = float(raw)
-        except ValueError:
-            self._set_status(f"'{raw}' is not a number.", error=True)
-            return None
-        if value < 0:
-            self._set_status("Cycle interval cannot be negative.", error=True)
-            return None
-        if value > 24 * 60:
-            self._set_status("Cycle interval must be under 24 hours.", error=True)
-            return None
-        return value
-
     def _toggle(self) -> None:
         if self.worker is not None and self.worker.is_alive():
             self.worker.stop()
             self.toggle.config(text="Stopping…", state="disabled")
             self._set_status("Stopping after the current step…")
-            return
-
-        minutes = self._read_minutes()
-        if minutes is None:
             return
 
         # AdbMouse tap qua ADB không đụng chuột thật — không cần quyền Accessibility.
@@ -258,11 +225,10 @@ class App(tk.Tk):
             )
             return
         self.worker = RallyWorker(
-            minutes, self.teams_var.get(), on_finish=lambda: self.after(0, self._on_worker_done)
+            self.teams_var.get(), on_finish=lambda: self.after(0, self._on_worker_done)
         )
         self.worker.start()
         self.toggle.config(text="Stop")
-        self.minutes_entry.config(state="disabled")
         for radio in self.teams_radios:
             radio.config(state="disabled")
         self._set_status(
@@ -273,7 +239,6 @@ class App(tk.Tk):
         error = self.worker.error if self.worker else None
         self.worker = None
         self.toggle.config(text="Start", state="normal")
-        self.minutes_entry.config(state="normal")
         for radio in self.teams_radios:
             radio.config(state="normal")
         self._set_status(error or "Idle", error=bool(error))
@@ -300,22 +265,7 @@ class App(tk.Tk):
         if last is not None and self.worker is not None:
             level, text = last
             self._set_status(text, error=level >= logging.WARNING)
-
-    def _tick_countdown(self) -> None:
-        """Đếm ngược giữa 2 vòng rally — trước đây đứng yên 1 dòng "Waiting N
-        minutes" tới khi vòng kế bắt đầu. Đọc runner.wait_until (đặt trong
-        run_forever, xem dwauto/rally.py) mỗi giây, không xung đột với
-        _drain_log(): trong lúc đang chờ không có log nào khác được ghi, nên
-        đây là nguồn cập nhật status duy nhất ở giai đoạn này."""
-        runner = getattr(self.worker, "runner", None) if self.worker is not None else None
-        wait_until = getattr(runner, "wait_until", None)
-        if wait_until is not None:
-            remaining = max(0.0, wait_until - time.monotonic())
-            mins, secs = divmod(int(remaining + 0.999), 60)
-            self._set_status(f"Waiting {mins}m {secs:02d}s before the next cycle…")
-        self.after(1000, self._tick_countdown)
         self.after(300, self._drain_log)
-
 
 def main() -> int:
     if not getattr(sys, "frozen", False):
