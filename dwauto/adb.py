@@ -167,8 +167,22 @@ class AdbScreen:
 
     # ---------- chụp ----------
 
-    def grab_raw(self) -> np.ndarray:
-        """Ảnh gốc từ Android (BGR), đúng độ phân giải thật của emulator."""
+    def grab_raw(self, attempts: int = 3) -> np.ndarray:
+        """Ảnh gốc từ Android (BGR), đúng độ phân giải thật của emulator.
+
+        ADB thỉnh thoảng trả PNG bị cụt giữa chừng (đo thật 25/12/2026) — chụp
+        lại chứ đừng để một khung hỏng làm dừng cả chế độ auto.
+        """
+        for left in range(attempts - 1, -1, -1):
+            try:
+                return self._grab_once()
+            except AdbUnavailable as exc:
+                if not left:
+                    raise
+                log.warning("%s - chụp lại", exc)
+                time.sleep(1.0)
+
+    def _grab_once(self) -> np.ndarray:
         if self.adb_binary:
             png = self._grab_raw_via_binary()
         else:

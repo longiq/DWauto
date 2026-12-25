@@ -347,7 +347,9 @@ class RallyRunner:
         if not getattr(self.mouse, "uses_device_coords", False):
             return
         frame = self.screen.capture()
-        if self._sees("search_button", frame) and not self._popup_open(frame):
+        if self._popup_open(frame):  # bảng Search/March bỏ dở từ lượt trước
+            self._dismiss_popup()
+        elif self._sees("search_button", frame):  # vòng menu bản đồ che cột đội
             self.mouse.swipe(700, 750, 620, 750, label="watch/unstick")
 
     def run_forever(self) -> None:
